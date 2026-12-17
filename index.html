@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" type="image/svg+xml" href="./vite.svg" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.cdnfonts.com/css/digital-7-mono" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css?family=Khand:300,regular,500,600,700" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  <link href="https://kit-pro.fontawesome.com/releases/v7.3.0/css/pro.min.css" rel="stylesheet" />
+
+  <title>Dispatch &amp; CAD</title>
+  <script type="module" crossorigin src="./index.js"></script>
+  <link rel="stylesheet" crossorigin href="./index.css">
+
+  <!-- Vendored from mt_interface and deliberately left in place so every
+       relative asset path inside the bundle still resolves: the CAD map is
+       loaded by Leaflet as "./gta_map.webp", which is document-relative, so
+       moving this file up a folder would blank the map.
+
+       The stylesheet below is the only edit to the original. Re-vendoring the
+       bundle means re-applying it. -->
+  <link rel="stylesheet" href="./overrides.css">
+</head>
+
+<body>
+  <div id="app"></div>
+
+
+  <script>
+    (function() {
+      const STORAGE_KEY = 'mt_dispatch_alerts_custom_pos';
+      let isMoveMode = false;
+      let isDragging = false;
+      let dragOffset = { x: 0, y: 0 };
+
+      const overlay = document.getElementById('dispatch-move-overlay');
+      const dragBox = document.getElementById('dispatch-drag-box');
+      const saveBtn = document.getElementById('dispatch-save-btn');
+      const resetBtn = document.getElementById('dispatch-reset-btn');
+
+      function applySavedPosition() {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (!saved) return;
+        try {
+          const pos = JSON.parse(saved);
+          const alertContainers = document.querySelectorAll('.alerts, [class*="alerts"]');
+          alertContainers.forEach(el => {
+            if (pos.top !== undefined) el.style.setProperty('top', pos.top, 'important');
+            if (pos.left !== undefined) el.style.setProperty('left', pos.left, 'important');
+            if (pos.right !== undefined) el.style.setProperty('right', pos.right, 'important');
+            if (pos.bottom !== undefined) el.style.setProperty('bottom', pos.bottom, 'important');
+          });
+        } catch(e) {}
+      }
+
+      // Keep applied on DOM mutations
+      const observer = new MutationObserver(applySavedPosition);
+      observer.observe(document.body, { childList: true, subtree: true });
+
+      function openMoveMode() {
+        isMoveMode = true;
+        overlay.classList.add('active');
+
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) {
+          try {
+            const pos = JSON.parse(saved);
+            if (pos.top) dragBox.style.top = pos.top;
+            if (pos.left) dragBox.style.left = pos.left;
+          } catch(e) {}
+        } else {
+          dragBox.style.top = '16vh';
+          dragBox.style.left = (window.innerWidth - 360) + 'px';
+        }
+      }
+
+      function closeMoveMode() {
+        if (!isMoveMode) return;
+        isMoveMode = false;
+        overlay.classList.remove('active');
+        fetch(`https://${GetParentResourceName()}/dispatch:closeMoveMode`, {
+          method: 'POST',
+          body: JSON.stringify({})
+        }).catch(() => {});
+      }
+
+      function savePosition() {
+        const rect = dragBox.getBoundingClientRect();
+        const pos = {
+          top: Math.max(10, Math.min(window.innerHeight - rect.height - 10, rect.top)) + 'px',
+          left: Math.max(10, Math.min(window.innerWidth - rect.width - 10, rect.left)) + 'px',
+          right: 'auto',
+          bottom: 'auto'
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(pos));
+        applySavedPosition();
+        closeMoveMode();
+      }
+
+      function resetPosition() {
+        localStorage.removeItem(STORAGE_KEY);
+        const alertContainers = document.querySelectorAll('.alerts, [class*="alerts"]');
+        alertContainers.forEach(el => {
+          el.style.removeProperty('top');
+          el.style.removeProperty('left');
+          el.style.removeProperty('right');
+          el.style.removeProperty('bottom');
+        });
+        dragBox.style.top = '16vh';
+        dragBox.style.left = (window.innerWidth - 360) + 'px';
+        closeMoveMode();
+      }
+
+      // Drag events
+      dragBox.addEventListener('mousedown', function(e) {
+        if (e.target.tagName === 'BUTTON') return;
+        isDragging = true;
+        const rect = dragBox.getBoundingClientRect();
+        dragOffset.x = e.clientX - rect.left;
+        dragOffset.y = e.clientY - rect.top;
+      });
+
+      window.addEventListener('mousemove', function(e) {
+        if (!isDragging) return;
+        const newLeft = Math.max(10, Math.min(window.innerWidth - dragBox.offsetWidth - 10, e.clientX - dragOffset.x));
+        const newTop = Math.max(10, Math.min(window.innerHeight - dragBox.offsetHeight - 10, e.clientY - dragOffset.y));
+        dragBox.style.left = newLeft + 'px';
+        dragBox.style.top = newTop + 'px';
+      });
+
+      window.addEventListener('mouseup', function() {
+        isDragging = false;
+      });
+
+      saveBtn.addEventListener('click', savePosition);
+      resetBtn.addEventListener('click', resetPosition);
+
+      window.addEventListener('keydown', function(e) {
+        if (isMoveMode && (e.key === 'Escape' || e.keyCode === 27)) {
+          savePosition();
+        }
+      });
+
+      window.addEventListener('message', function(event) {
+        if (event.data && event.data.action === 'dispatch:toggleMoveAlerts') {
+          if (isMoveMode) {
+            closeMoveMode();
+          } else {
+            openMoveMode();
+          }
+        }
+      });
+
+      // Initial apply
+      setTimeout(applySavedPosition, 500);
+    })();
+  </script>
+</body>
+
+
+</html>
